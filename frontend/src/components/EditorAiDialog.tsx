@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from "react"
+import { useMutation } from "@tanstack/react-query"
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -67,10 +68,21 @@ export function EditorAiDialog({
   onApply,
 }: EditorAiDialogProps) {
   const [prompt, setPrompt] = useState("")
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [draft, setDraft] = useState<GeneratedWorkflowDraft | null>(null)
   const [selectedPreviewNodeId, setSelectedPreviewNodeId] = useState<string | null>(null)
+
+  const generateMutation = useMutation({
+    mutationFn: (target: string) => assistant.generate(target),
+    onSuccess: (res) => {
+      setDraft(res)
+      if (res.nodes.length > 0) {
+        setSelectedPreviewNodeId(res.nodes[0].nodeId)
+      }
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "AI generation failed"),
+  })
+  const busy = generateMutation.isPending
 
   useEffect(() => {
     if (!isOpen) {
@@ -90,23 +102,12 @@ export function EditorAiDialog({
     }
   }, [isOpen, busy, onClose])
 
-  const generate = async (overridePrompt?: string) => {
+  const generate = (overridePrompt?: string) => {
     const target = (overridePrompt ?? prompt).trim()
     if (target.length < 3) return
-    setBusy(true)
     setError("")
     setSelectedPreviewNodeId(null)
-    try {
-      const res = await assistant.generate(target)
-      setDraft(res)
-      if (res.nodes.length > 0) {
-        setSelectedPreviewNodeId(res.nodes[0].nodeId)
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "AI generation failed")
-    } finally {
-      setBusy(false)
-    }
+    generateMutation.mutate(target)
   }
 
   // Convert draft into ReactFlow nodes and edges for visual preview

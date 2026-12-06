@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react"
+import { Navigate, useNavigate, useParams } from "react-router-dom"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   ReactFlow, ReactFlowProvider, useReactFlow, Background, Controls, MiniMap, Handle, Position,
   applyNodeChanges, applyEdgeChanges, addEdge, MarkerType,
@@ -7,13 +9,18 @@ import {
 } from "@xyflow/react"
 import "@xyflow/react/dist/style.css"
 import {
-  pipelines, runs, triggers, nodeTypes, versions, files,
+  pipelines, runs, triggers, files,
   downloadArtifact, exportRowsToFile, getArtifactStatus,
   TASK_STATUSES,
   type PipelineDetail, type PipelineEdge,
   type NodeDefinition, type PipelineRun, type TaskRun, type RunLog, type RunSnapshot, type TriggerItem,
-  type TaskDetail, type TaskAttempt, type VersionDetail, type SourceFile,
+  type TaskDetail, type SourceFile,
 } from "@/api/client"
+import {
+  queryKeys, useFiles, useNodeTypes, usePipeline, usePipelineVersions,
+  useRuns, useTaskAttempts, useTaskDetail, useTriggers, useVersionDetail,
+} from "@/api/queries"
+import { useLogout } from "@/hooks/useLogout"
 import { subscribeToRun } from "@/api/realtime"
 import { ScheduleDialog } from "@/components/ScheduleDialog"
 import { WebhookDialog } from "@/components/WebhookDialog"
@@ -55,12 +62,6 @@ import {
   FileCode,
 } from "lucide-react"
 
-interface Props {
-  pipelineId: string
-  onBack: () => void
-  onLogout: () => void
-}
-
 type FlowNodeData = {
   label: string
   nodeType: string
@@ -92,9 +93,9 @@ function FileReadConfigForm({ configJson, onChange }: {
   onChange: (json: string) => void
 }) {
   const cfg = parseConfig(configJson) ?? {}
-  const [available, setAvailable] = useState<SourceFile[]>([])
+  const queryClient = useQueryClient()
+  const { data: available = [] } = useFiles()
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [showLibrary, setShowLibrary] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -106,16 +107,6 @@ function FileReadConfigForm({ configJson, onChange }: {
   const set = (k: string, v: unknown) => updateConfig({ [k]: v })
   const str = (k: string) => typeof cfg[k] === "string" ? cfg[k] as string : ""
 
-  const loadFiles = useCallback(() => {
-    files.list()
-      .then(f => setAvailable(f))
-      .catch(() => setAvailable([]))
-  }, [])
-
-  useEffect(() => {
-    loadFiles()
-  }, [loadFiles])
-
   const selectFile = (f: SourceFile) => {
     const isJsonFile = f.fileName.toLowerCase().endsWith(".json")
     updateConfig({
@@ -126,36 +117,42 @@ function FileReadConfigForm({ configJson, onChange }: {
     setError("")
   }
 
+  const uploadMutation = useMutation({
+    mutationFn: ({ fileName, content }: { fileName: string; content: string }) =>
+      files.upload(fileName, content),
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.files })
+      selectFile(created)
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Upload failed"),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => files.remove(id),
+    onSuccess: (_result, id) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.files })
+      if (str("fileId") === id) {
+        updateConfig({ fileId: "" })
+      }
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Failed to delete file"),
+  })
+
+  const busy = uploadMutation.isPending
+
   const upload = async (file: File) => {
     if (!file.name.toLowerCase().endsWith(".csv") && !file.name.toLowerCase().endsWith(".json")) {
       setError("Only .csv and .json files are supported")
       return
     }
-    setBusy(true)
     setError("")
-    try {
-      const content = await file.text()
-      const created = await files.upload(file.name, content)
-      loadFiles()
-      selectFile(created)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Upload failed")
-    } finally {
-      setBusy(false)
-    }
+    const content = await file.text()
+    uploadMutation.mutate({ fileName: file.name, content })
   }
 
-  const handleDelete = async (e: React.MouseEvent, id: string) => {
+  const handleDelete = (e: React.MouseEvent, id: string) => {
     e.stopPropagation()
-    try {
-      await files.remove(id)
-      loadFiles()
-      if (str("fileId") === id) {
-        updateConfig({ fileId: "" })
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete file")
-    }
+    deleteMutation.mutate(id)
   }
 
   const selectedFile = available.find(f => f.id === str("fileId"))
@@ -814,20 +811,33 @@ function getTaskOutputFormat(task: TaskDetail | TaskRun | null): "csv" | "json" 
   return "csv"
 }
 
-export function PipelineEditorPage(props: Props) {
+export function PipelineEditorPage() {
+  const { pipelineId } = useParams<{ pipelineId: string }>()
+
+  if (!pipelineId) return <Navigate to="/pipelines" replace />
+
   return (
     <ReactFlowProvider>
-      <PipelineEditor {...props} />
+      <PipelineEditor pipelineId={pipelineId} />
     </ReactFlowProvider>
   )
 }
 
-function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
+function PipelineEditor({ pipelineId }: { pipelineId: string }) {
   const { screenToFlowPosition } = useReactFlow()
-  const [detail, setDetail] = useState<PipelineDetail | null>(null)
-  const [defs, setDefs] = useState<NodeDefinition[]>([])
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const logout = useLogout()
+
+  const { data: detail, error: detailError } = usePipeline(pipelineId)
+  const { data: defs = [] } = useNodeTypes()
+  const { data: runList = [] } = useRuns(pipelineId)
+  const { data: triggerList = [] } = useTriggers(pipelineId)
+  const { data: versionList = [] } = usePipelineVersions(pipelineId)
+
   const defsRef = useRef<NodeDefinition[]>([])
   useEffect(() => { defsRef.current = defs }, [defs])
+
   const [name, setName] = useState("")
   const [nodes, setNodes] = useState<Node[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
@@ -841,7 +851,6 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
   const [msg, setMsg] = useState("")
   const [err, setErr] = useState("")
 
-  const [runList, setRunList] = useState<PipelineRun[]>([])
   const [runId, setRunId] = useState<string | null>(null)
   const [activeRunState, setActiveRunState] = useState<PipelineRun | null>(null)
   const [consoleOpen, setConsoleOpen] = useState(false)
@@ -849,19 +858,16 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
   const [tasks, setTasks] = useState<TaskRun[]>([])
   const [logs, setLogs] = useState<RunLog[]>([])
   const [taskDetailId, setTaskDetailId] = useState<string | null>(null)
-  const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null)
-  const [attempts, setAttempts] = useState<TaskAttempt[]>([])
+  const { data: taskDetailData = null } = useTaskDetail(taskDetailId)
+  const { data: attemptsData = [] } = useTaskAttempts(taskDetailId)
+  // Disabled queries keep their last data; hide it when nothing is selected.
+  const taskDetail = taskDetailId ? taskDetailData : null
+  const attempts = taskDetailId ? attemptsData : []
 
-  const selectTask = (id: string | null) => {
-    setTaskDetailId(id)
-    if (!id) {
-      setTaskDetail(null)
-      setAttempts([])
-    }
-  }
+  const selectTask = (id: string | null) => setTaskDetailId(id)
 
-  const [versionList, setVersionList] = useState<Array<{ versionNumber: number; publishedAt: string }>>([])
-  const [versionDetail, setVersionDetail] = useState<VersionDetail | null>(null)
+  const [versionNumber, setVersionNumber] = useState<number | null>(null)
+  const { data: versionDetail } = useVersionDetail(pipelineId, versionNumber)
   const [artifactStatuses, setArtifactStatuses] = useState<Record<string, "ready" | "uploading" | "failed" | "none">>({})
 
   useEffect(() => {
@@ -894,17 +900,153 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
     return () => { alive = false; clearInterval(timer) }
   }, [runId, tasks, artifactStatuses])
 
-  const [triggerList, setTriggerList] = useState<TriggerItem[]>([])
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false)
   const [webhookDialogOpen, setWebhookDialogOpen] = useState(false)
   const [aiDialogOpen, setAiDialogOpen] = useState(false)
 
-  const [isSaving, setIsSaving] = useState(false)
-  const [isRunningTest, setIsRunningTest] = useState(false)
-  const [isPublishing, setIsPublishing] = useState(false)
-  const [isValidating, setIsValidating] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [isCancellingRun, setIsCancellingRun] = useState(false)
+  const say = (m: string) => { setMsg(m); setErr("") }
+  const fail = (e: unknown) => {
+    setErr(typeof e === "string" ? e : e instanceof Error ? e.message : "Failed")
+    setMsg("")
+  }
+
+  // Keep the editable canvas draft in sync with fresh server data. The query
+  // only changes after the editor itself saves/publishes, so local edits are
+  // not clobbered by background refetches.
+  useEffect(() => {
+    if (!detail) return
+    const flowNodes = toFlow(detail, defsRef.current)
+    const flowEdges = toFlowEdges(detail.edges)
+    setName(detail.name)
+    setNodes(flowNodes)
+    setEdges(flowEdges)
+    setSavedSnap(snapshot(detail.name, flowNodes, flowEdges))
+  }, [detail, defs])
+
+  const reload = async () => {
+    try {
+      const fresh = await pipelines.get(pipelineId)
+      queryClient.setQueryData(queryKeys.pipeline(pipelineId), fresh)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.runs(pipelineId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.triggers(pipelineId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.versions(pipelineId) }),
+      ])
+    } catch (e) {
+      fail(e)
+    }
+  }
+
+  // Merge a live run update into the cached run history without dropping
+  // entries that were fetched from the server.
+  const upsertRun = useCallback((run: PipelineRun) => {
+    queryClient.setQueryData<PipelineRun[]>(queryKeys.runs(pipelineId), prev => {
+      const list = prev ?? []
+      const index = list.findIndex(x => x.id === run.id)
+      if (index < 0) return [run, ...list]
+      const next = [...list]
+      next[index] = run
+      return next
+    })
+  }, [pipelineId, queryClient])
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const outNodes = nodes.map(n => {
+        const d = n.data as unknown as FlowNodeData
+        JSON.parse(d.configJson)
+        return {
+          nodeId: n.id, nodeType: d.nodeType, configJson: d.configJson,
+          label: d.label === n.id ? null : d.label,
+          positionX: Math.round(n.position.x), positionY: Math.round(n.position.y),
+        }
+      })
+      const outEdges = edges.map(e => ({ sourceNodeId: e.source, targetNodeId: e.target }))
+      await pipelines.update(pipelineId, { name, nodes: outNodes, edges: outEdges })
+    },
+    onSuccess: async () => { say("Saved"); await reload() },
+    onError: fail,
+  })
+
+  const runMutation = useMutation({
+    mutationFn: () => runs.start(pipelineId),
+    onSuccess: (id) => {
+      setRunId(id)
+      setActiveRunState({
+        id,
+        pipelineId,
+        versionNumber: detail?.currentVersion ?? 1,
+        status: 1,
+        triggerKind: "manual",
+        error: null,
+        createdAt: new Date().toISOString(),
+        startedAt: new Date().toISOString(),
+        completedAt: null,
+      })
+      selectTask(null)
+      setConsoleOpen(true)
+      setConsoleTab("logs")
+      say("Run started")
+      queryClient.invalidateQueries({ queryKey: queryKeys.runs(pipelineId) })
+    },
+    onError: fail,
+  })
+
+  const publishMutation = useMutation({
+    mutationFn: () => pipelines.publish(pipelineId),
+    onSuccess: async (r) => { say(`Published v${r.version}`); await reload() },
+    onError: fail,
+  })
+
+  const validateMutation = useMutation({
+    mutationFn: () => pipelines.validate(pipelineId),
+    onSuccess: (r) => {
+      if (r.valid) say("Pipeline is valid")
+      else fail(r.errors.join("; "))
+    },
+    onError: fail,
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: () => pipelines.remove(pipelineId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.pipelines })
+      navigate("/pipelines")
+    },
+    onError: fail,
+  })
+
+  const cancelRunMutation = useMutation({
+    mutationFn: (id: string) => runs.cancel(id),
+    onSuccess: reload,
+    onError: fail,
+  })
+
+  const retryTaskMutation = useMutation({
+    mutationFn: (taskId: string) => runs.retryTask(taskId),
+    onSuccess: reload,
+    onError: fail,
+  })
+
+  const toggleTriggerMutation = useMutation({
+    mutationFn: (trigger: TriggerItem) =>
+      triggers.updateSchedule(pipelineId, trigger.id, { isEnabled: !trigger.isEnabled }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.triggers(pipelineId) }),
+    onError: fail,
+  })
+
+  const removeTriggerMutation = useMutation({
+    mutationFn: (triggerId: string) => triggers.remove(pipelineId, triggerId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.triggers(pipelineId) }),
+    onError: fail,
+  })
+
+  const isSaving = saveMutation.isPending
+  const isRunningTest = runMutation.isPending
+  const isPublishing = publishMutation.isPending
+  const isValidating = validateMutation.isPending
+  const isDeleting = deleteMutation.isPending
+  const isCancellingRun = cancelRunMutation.isPending
 
   useEffect(() => {
     document.title = name ? `${name} · Reflow` : "Reflow"
@@ -973,8 +1115,6 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
     }
   }
 
-  const say = (m: string) => { setMsg(m); setErr("") }
-  const fail = (e: unknown) => { setErr(e instanceof Error ? e.message : "Failed"); setMsg("") }
   const dirty = savedSnap !== "" && savedSnap !== snapshot(name, nodes, edges)
 
   const paletteGroups = (() => {
@@ -1077,37 +1217,6 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
     return () => clearInterval(timer)
   }, [])
 
-  const reload = useCallback(async () => {
-    try {
-      const d = await pipelines.get(pipelineId)
-      setDetail(d); setName(d.name)
-      const n = toFlow(d, defsRef.current); const e = toFlowEdges(d.edges)
-      setNodes(n); setEdges(e)
-      setSavedSnap(snapshot(d.name, n, e))
-      setRunList(await runs.list(pipelineId))
-      setTriggerList(await triggers.list(pipelineId))
-      setVersionList(await pipelines.versions(pipelineId))
-    } catch (e) { fail(e) }
-  }, [pipelineId])
-
-  useEffect(() => {
-    let alive = true
-    nodeTypes.list()
-      .then(d => {
-        if (!alive) return
-        defsRef.current = d
-        setDefs(d)
-        void reload()
-      })
-      .catch(() => {
-        if (!alive) return
-        defsRef.current = []
-        setDefs([])
-        void reload()
-      })
-    return () => { alive = false }
-  }, [reload])
-
   useEffect(() => {
     if (!runId) return
     let alive = true
@@ -1118,49 +1227,21 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
         setLogs(snapshot.logs)
         paintStatuses(snapshot.tasks)
         setActiveRunState(snapshot.run)
-        setRunList(prev => {
-          const idx = prev.findIndex(x => x.id === snapshot.run.id)
-          if (idx >= 0) {
-            const next = [...prev]
-            next[idx] = snapshot.run
-            return next
-          }
-          return [snapshot.run, ...prev]
-        })
+        upsertRun(snapshot.run)
       } else {
         Promise.all([runs.tasks(runId), runs.logs(runId), runs.get(runId)])
           .then(([t, l, r]) => {
             if (!alive) return
             setTasks(t); setLogs(l); paintStatuses(t)
             setActiveRunState(r)
-            setRunList(prev => {
-              const idx = prev.findIndex(x => x.id === r.id)
-              if (idx >= 0) {
-                const next = [...prev]
-                next[idx] = r
-                return next
-              }
-              return [r, ...prev]
-            })
+            upsertRun(r)
           })
           .catch(() => {})
       }
     }
     const stopSignalR = subscribeToRun(runId, handleSnapshot)
     return () => { alive = false; stopSignalR() }
-  }, [runId])
-
-  useEffect(() => {
-    if (!taskDetailId) return
-    let alive = true
-    runs.taskDetail(taskDetailId)
-      .then(d => { if (alive) setTaskDetail(d) })
-      .catch(fail)
-    runs.taskAttempts(taskDetailId)
-      .then(a => { if (alive) setAttempts(a) })
-      .catch(() => { if (alive) setAttempts([]) })
-    return () => { alive = false }
-  }, [taskDetailId])
+  }, [runId, upsertRun])
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => setNodes(ns => applyNodeChanges(changes, ns) as Node[]), [])
@@ -1236,113 +1317,15 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
     setNodes(ns => ns.map(n => n.id === selectedId ? { ...n, data: { ...n.data, ...patch } } : n))
   }
 
-  const save = async () => {
-    if (isSaving) return
-    setIsSaving(true)
-    try {
-      const outNodes = nodes.map(n => {
-        const d = n.data as unknown as FlowNodeData
-        JSON.parse(d.configJson)
-        return {
-          nodeId: n.id, nodeType: d.nodeType, configJson: d.configJson,
-          label: d.label === n.id ? null : d.label,
-          positionX: Math.round(n.position.x), positionY: Math.round(n.position.y),
-        }
-      })
-      const outEdges = edges.map(e => ({ sourceNodeId: e.source, targetNodeId: e.target }))
-      await pipelines.update(pipelineId, { name, nodes: outNodes, edges: outEdges })
-      setSavedSnap(snapshot(name, nodes, edges))
-      say("Saved")
-      await reload()
-    } catch (e) {
-      fail(e)
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
-  const handleRunTest = async () => {
-    if (isRunningTest) return
-    setIsRunningTest(true)
-    try {
-      const id = await runs.start(pipelineId)
-      setRunId(id)
-      setActiveRunState({
-        id,
-        pipelineId,
-        versionNumber: detail?.currentVersion ?? 1,
-        status: 1,
-        triggerKind: "manual",
-        error: null,
-        createdAt: new Date().toISOString(),
-        startedAt: new Date().toISOString(),
-        completedAt: null,
-      })
-      selectTask(null)
-      setConsoleOpen(true)
-      setConsoleTab("logs")
-      say("Run started")
-      runs.list(pipelineId).then(setRunList).catch(() => {})
-    } catch (e) {
-      fail(e)
-    } finally {
-      setIsRunningTest(false)
-    }
-  }
-
-  const handlePublish = async () => {
-    if (isPublishing) return
-    setIsPublishing(true)
-    try {
-      const r = await pipelines.publish(pipelineId)
-      say(`Published v${r.version}`)
-      await reload()
-    } catch (e) {
-      fail(e)
-    } finally {
-      setIsPublishing(false)
-    }
-  }
-
-  const handleValidate = async () => {
-    if (isValidating) return
-    setIsValidating(true)
-    try {
-      const r = await pipelines.validate(pipelineId)
-      if (r.valid) say("Pipeline is valid")
-      else fail(r.errors.join("; "))
-    } catch (e) {
-      fail(e)
-    } finally {
-      setIsValidating(false)
-    }
-  }
-
-  const removePipeline = async () => {
+  const save = () => { if (!isSaving) saveMutation.mutate() }
+  const handleRunTest = () => { if (!isRunningTest) runMutation.mutate() }
+  const handlePublish = () => { if (!isPublishing) publishMutation.mutate() }
+  const handleValidate = () => { if (!isValidating) validateMutation.mutate() }
+  const removePipeline = () => {
     if (!window.confirm(`Delete pipeline "${name}" and all its runs?`)) return
-    if (isDeleting) return
-    setIsDeleting(true)
-    try {
-      await pipelines.remove(pipelineId)
-      onBack()
-    } catch (e) {
-      fail(e)
-      setIsDeleting(false)
-    }
+    if (!isDeleting) deleteMutation.mutate()
   }
-
-  const handleCancelRun = async (runIdToCancel: string) => {
-    if (isCancellingRun) return
-    setIsCancellingRun(true)
-    try {
-      await runs.cancel(runIdToCancel)
-      await reload()
-    } catch (e) {
-      fail(e)
-    } finally {
-      setIsCancellingRun(false)
-    }
-  }
+  const handleCancelRun = (id: string) => { if (!isCancellingRun) cancelRunMutation.mutate(id) }
 
   const outputPreview = (taskDetail?.outputJson ?? null) ? (() => {
     try {
@@ -1385,7 +1368,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
       <div className="h-screen flex flex-col bg-background text-foreground">
         <div className="flex items-center justify-between px-4 py-2 border-b bg-card shrink-0">
           <div className="flex items-center gap-3">
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground" onClick={onBack}>
+            <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground" onClick={() => navigate("/pipelines")}>
               <ArrowLeft className="h-4 w-4" />
             </Button>
             <Skeleton className="h-5 w-40 rounded" />
@@ -1398,9 +1381,9 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
         </div>
         <div className="flex-1 flex overflow-hidden">
           <div className="flex-1 flex items-center justify-center p-8">
-            {err ? (
+            {err || detailError ? (
               <p className="text-destructive text-xs bg-destructive/10 border border-destructive/20 p-4 rounded-lg">
-                {err}
+                {err || detailError?.message}
               </p>
             ) : (
               <div className="space-y-3 text-center">
@@ -1428,7 +1411,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
       <div className="flex items-center justify-between px-4 py-2 border-b bg-card shrink-0">
         {/* Left: Back + Name + Status */}
         <div className="flex items-center gap-3">
-          <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground" onClick={onBack} title="Back to Pipelines">
+          <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground" onClick={() => navigate("/pipelines")} title="Back to Pipelines">
             <ArrowLeft className="h-4 w-4" />
           </Button>
           <div className="flex items-center gap-2">
@@ -1600,7 +1583,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
               "Delete"
             )}
           </Button>
-          <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground" onClick={onLogout}>
+          <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground" onClick={() => logout.mutate()}>
             Logout
           </Button>
         </div>
@@ -2171,7 +2154,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
                             <div className="flex items-center gap-1.5">
                               {t.status === 4 && (
                                 <button
-                                  onClick={(e) => { e.stopPropagation(); runs.retryTask(t.id).then(reload).catch(fail) }}
+                                  onClick={(e) => { e.stopPropagation(); retryTaskMutation.mutate(t.id) }}
                                   className="text-primary hover:underline"
                                 >
                                   retry
@@ -2372,12 +2355,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
                     <tr key={t.id} className="hover:bg-muted/20 transition-colors">
                       <td className="px-3 py-2.5">
                         <button
-                          onClick={async () => {
-                            try {
-                              await triggers.updateSchedule(pipelineId, t.id, { isEnabled: !t.isEnabled })
-                              reload()
-                            } catch (e) { fail(e) }
-                          }}
+                          onClick={() => toggleTriggerMutation.mutate(t)}
                           className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
                             t.isEnabled ? "bg-emerald-600 border-emerald-600 text-white" : "border-muted-foreground/40 bg-transparent"
                           }`}
@@ -2397,7 +2375,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
                       <td className="px-3 py-2.5 text-right">
                         <button
                           className="text-muted-foreground hover:text-destructive text-xs px-1.5 py-0.5 rounded"
-                          onClick={() => triggers.remove(pipelineId, t.id).then(reload).catch(fail)}
+                          onClick={() => removeTriggerMutation.mutate(t.id)}
                           title="Delete schedule"
                         >
                           Delete
@@ -2452,7 +2430,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
                         </button>
                         <button
                           className="text-muted-foreground hover:text-destructive text-xs"
-                          onClick={() => triggers.remove(pipelineId, t.id).then(reload).catch(fail)}
+                          onClick={() => removeTriggerMutation.mutate(t.id)}
                         >
                           Delete
                         </button>
@@ -2486,7 +2464,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
           <div className="border rounded-lg bg-card overflow-hidden">
             <div className="divide-y">
               {versionList.map(v => {
-                const isSelected = versionDetail?.versionNumber === v.versionNumber
+                const isSelected = versionNumber === v.versionNumber
                 return (
                   <div key={v.versionNumber} className="p-3 hover:bg-muted/20 transition-colors space-y-2">
                     <div className="flex items-center justify-between">
@@ -2502,13 +2480,13 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
                         size="sm"
                         variant="outline"
                         className="h-7 text-xs"
-                        onClick={() => versions.detail(pipelineId, v.versionNumber).then(setVersionDetail).catch(fail)}
+                        onClick={() => setVersionNumber(prev => prev === v.versionNumber ? null : v.versionNumber)}
                       >
                         {isSelected ? "Hide Snapshot" : "Inspect Snapshot"}
                       </Button>
                     </div>
 
-                    {isSelected && versionDetail && (
+                    {isSelected && versionDetail?.versionNumber === v.versionNumber && (
                       <pre className="text-[11px] font-mono bg-muted/50 rounded-lg p-3 max-h-64 overflow-auto border">
                         {JSON.stringify(JSON.parse(versionDetail.definition), null, 2)}
                       </pre>
@@ -2532,7 +2510,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
         onSave={async (sched) => {
           await triggers.createSchedule(pipelineId, sched)
           say("Schedule created successfully")
-          reload()
+          await queryClient.invalidateQueries({ queryKey: queryKeys.triggers(pipelineId) })
         }}
       />
 
@@ -2541,7 +2519,7 @@ function PipelineEditor({ pipelineId, onBack, onLogout }: Props) {
         onClose={() => setWebhookDialogOpen(false)}
         onCreate={async (wName) => {
           const res = await triggers.createWebhook(pipelineId, { name: wName })
-          reload()
+          await queryClient.invalidateQueries({ queryKey: queryKeys.triggers(pipelineId) })
           return res
         }}
       />

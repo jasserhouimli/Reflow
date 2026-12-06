@@ -1,5 +1,9 @@
 import { useState, useEffect } from "react"
-import { pipelines, type Pipeline } from "@/api/client"
+import { useNavigate } from "react-router-dom"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { pipelines } from "@/api/client"
+import { queryKeys, useCurrentUser, usePipelines } from "@/api/queries"
+import { useLogout } from "@/hooks/useLogout"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -20,55 +24,45 @@ import {
   FileEdit
 } from "lucide-react"
 
-interface DashboardPageProps {
-  user: { id: string; email: string; displayName: string }
-  onSelectPipeline: (id: string) => void
-  onLogout: () => void
-  onViewLanding?: () => void
-}
+export function DashboardPage() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const logout = useLogout()
+  const { data: user } = useCurrentUser()
+  const { data: list = [], isLoading: loading, error: listError } = usePipelines()
 
-export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding }: DashboardPageProps) {
-  const [list, setList] = useState<Pipeline[]>([])
   const [newName, setNewName] = useState("")
   const [creating, setCreating] = useState(false)
-  const [isCreating, setIsCreating] = useState(false)
   const [query, setQuery] = useState("")
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
   const [showAi, setShowAi] = useState(false)
 
   useEffect(() => {
     document.title = "Reflow · Pipelines"
-    pipelines.list().then(setList).catch(e => setError(e.message)).finally(() => setLoading(false))
   }, [])
 
-  const create = async () => {
-    if (!newName.trim() || isCreating) return
-    setIsCreating(true)
-    try {
-      const id = await pipelines.create({ name: newName.trim() })
-      setList(prev => [{ id, name: newName.trim(), status: 0, currentVersion: 0, updatedAt: new Date().toISOString() }, ...prev])
+  const fail = (e: unknown, fallback: string) =>
+    setError(e instanceof Error ? e.message : fallback)
+
+  const createMutation = useMutation({
+    mutationFn: (name: string) => pipelines.create({ name }),
+    onSuccess: (id) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.pipelines })
       setNewName("")
       setCreating(false)
-      onSelectPipeline(id)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Create failed")
-    } finally {
-      setIsCreating(false)
-    }
-  }
+      navigate(`/pipelines/${id}`)
+    },
+    onError: (e) => fail(e, "Create failed"),
+  })
 
-  const remove = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
-    if (!confirm("Are you sure you want to delete this pipeline?")) return
-    await pipelines.remove(id)
-    setList(prev => prev.filter(p => p.id !== id))
-  }
+  const removeMutation = useMutation({
+    mutationFn: (id: string) => pipelines.remove(id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.pipelines }),
+    onError: (e) => fail(e, "Delete failed"),
+  })
 
-  const createSample = async () => {
-    setBusy(true)
-    try {
+  const sampleMutation = useMutation({
+    mutationFn: async () => {
       const id = await pipelines.create({ name: "Sample Sales Analysis" })
       await pipelines.update(id, {
         nodes: [
@@ -78,13 +72,31 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
         edges: [{ sourceNodeId: "orders", targetNodeId: "revenue" }],
       })
       await pipelines.publish(id)
-      onSelectPipeline(id)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Sample creation failed")
-    } finally {
-      setBusy(false)
-    }
+      return id
+    },
+    onSuccess: (id) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.pipelines })
+      navigate(`/pipelines/${id}`)
+    },
+    onError: (e) => fail(e, "Sample creation failed"),
+  })
+
+  const busy = sampleMutation.isPending
+  const isCreating = createMutation.isPending
+  const shownError = error || (listError instanceof Error ? listError.message : "")
+
+  const create = () => {
+    if (!newName.trim() || isCreating) return
+    createMutation.mutate(newName.trim())
   }
+
+  const remove = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (!confirm("Are you sure you want to delete this pipeline?")) return
+    removeMutation.mutate(id)
+  }
+
+  if (!user) return null
 
   const shown = query.trim()
     ? list.filter(p => p.name.toLowerCase().includes(query.trim().toLowerCase()))
@@ -105,18 +117,16 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
         </div>
 
         <div className="flex items-center gap-3 text-xs">
-          {onViewLanding && (
-            <button
-              onClick={onViewLanding}
-              className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer font-medium"
-            >
-              Home
-            </button>
-          )}
+          <button
+            onClick={() => navigate("/")}
+            className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer font-medium"
+          >
+            Home
+          </button>
           <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-md bg-muted/50 border text-muted-foreground font-mono">
             <span>{user.email}</span>
           </div>
-          <Button variant="ghost" size="sm" onClick={onLogout} className="h-7 text-xs text-muted-foreground hover:text-foreground">
+          <Button variant="ghost" size="sm" onClick={() => logout.mutate()} className="h-7 text-xs text-muted-foreground hover:text-foreground">
             <LogOut className="h-3.5 w-3.5 mr-1" />
             Logout
           </Button>
@@ -138,7 +148,7 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
             <Button
               variant="outline"
               size="sm"
-              onClick={createSample}
+              onClick={() => sampleMutation.mutate()}
               disabled={busy}
               className="h-8 text-xs gap-1.5"
             >
@@ -220,9 +230,9 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
           </span>
         </div>
 
-        {error && (
+        {shownError && (
           <p className="text-xs text-destructive bg-destructive/10 border border-destructive/20 p-2.5 rounded-lg">
-            {error}
+            {shownError}
           </p>
         )}
 
@@ -266,7 +276,7 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
                   <Plus className="h-3.5 w-3.5" />
                   Create First Pipeline
                 </Button>
-                <Button size="sm" variant="outline" onClick={createSample} disabled={busy} className="h-8 text-xs gap-1.5">
+                <Button size="sm" variant="outline" onClick={() => sampleMutation.mutate()} disabled={busy} className="h-8 text-xs gap-1.5">
                   <Play className="h-3.5 w-3.5 text-emerald-600" />
                   Try Sample Sales Flow
                 </Button>
@@ -280,7 +290,7 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
               return (
                 <div
                   key={p.id}
-                  onClick={() => onSelectPipeline(p.id)}
+                  onClick={() => navigate(`/pipelines/${p.id}`)}
                   className="px-4 py-3 flex items-center justify-between hover:bg-muted/40 cursor-pointer transition-colors group"
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -361,8 +371,9 @@ export function DashboardPage({ user, onSelectPipeline, onLogout, onViewLanding 
                   targetNodeId: e.target,
                 })),
               })
+              queryClient.invalidateQueries({ queryKey: queryKeys.pipelines })
               setShowAi(false)
-              onSelectPipeline(id)
+              navigate(`/pipelines/${id}`)
             } catch (err) {
               setError(err instanceof Error ? err.message : "Failed to create pipeline from AI draft")
             }

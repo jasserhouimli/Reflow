@@ -1,15 +1,13 @@
 import { useState, useEffect } from "react"
+import { useNavigate } from "react-router-dom"
+import { useQueryClient } from "@tanstack/react-query"
 import { auth } from "@/api/client"
+import { queryKeys } from "@/api/queries"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card"
 import { Workflow, ArrowRight, Loader2 } from "lucide-react"
 import { GoogleOAuthProvider, useGoogleLogin } from "@react-oauth/google"
-
-interface LoginPageProps {
-  onLogin: () => void
-  onBack?: () => void
-}
 
 function GoogleIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
@@ -90,7 +88,10 @@ function InactiveGoogleButton({ onClick }: { onClick: () => void }) {
   )
 }
 
-export function LoginPage({ onLogin, onBack }: LoginPageProps) {
+export function LoginPage() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+
   useEffect(() => {
     document.title = "Reflow · Sign In"
   }, [])
@@ -104,6 +105,12 @@ export function LoginPage({ onLogin, onBack }: LoginPageProps) {
 
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined
 
+  const completeLogin = async () => {
+    const user = await auth.me()
+    queryClient.setQueryData(queryKeys.auth, user)
+    navigate("/pipelines", { replace: true })
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError("")
@@ -114,7 +121,7 @@ export function LoginPage({ onLogin, onBack }: LoginPageProps) {
         await auth.register({ email, password, displayName })
       }
       await auth.login({ email, password })
-      onLogin()
+      await completeLogin()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed")
     } finally {
@@ -127,7 +134,7 @@ export function LoginPage({ onLogin, onBack }: LoginPageProps) {
     setLoading(true)
     try {
       await auth.googleLogin(data)
-      onLogin()
+      await completeLogin()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Google authentication failed")
     } finally {
@@ -137,15 +144,13 @@ export function LoginPage({ onLogin, onBack }: LoginPageProps) {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-background">
-      {onBack && (
-        <button
-          type="button"
-          onClick={onBack}
-          className="mb-4 text-xs font-mono text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer self-center"
-        >
-          <span>← Back to Reflow</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => navigate("/")}
+        className="mb-4 text-xs font-mono text-muted-foreground hover:text-foreground flex items-center gap-1.5 transition-colors cursor-pointer self-center"
+      >
+        <span>← Back to Reflow</span>
+      </button>
       <Card className="w-full max-w-[390px] border-border/80 bg-card/95 shadow-sm">
         <CardHeader className="space-y-2 pb-4">
           <div className="flex items-center justify-between">

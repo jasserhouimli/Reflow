@@ -1,5 +1,6 @@
-import { useState, useEffect, Component, type ReactNode } from "react"
-import { auth } from "@/api/client"
+import { Component, type ReactNode } from "react"
+import { Navigate, Route, Routes, useNavigate } from "react-router-dom"
+import { useCurrentUser } from "@/api/queries"
 import { LandingPage } from "@/pages/LandingPage"
 import { LoginPage } from "@/pages/LoginPage"
 import { DashboardPage } from "@/pages/DashboardPage"
@@ -29,97 +30,92 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
-export default function App() {
-  const [user, setUser] = useState<{ id: string; email: string; displayName: string } | null>(null)
-  const [selectedPipeline, setSelectedPipeline] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [authView, setAuthView] = useState<"landing" | "login">("landing")
-  const [showLandingForUser, setShowLandingForUser] = useState(false)
-
-  useEffect(() => {
-    auth.me()
-      .then(setUser)
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false))
-  }, [])
-
-  const handleLogout = async () => {
-    await auth.logout()
-    setUser(null)
-    setSelectedPipeline(null)
-  }
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-background flex flex-col">
-        <header className="border-b bg-card px-6 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Skeleton className="h-7 w-7 rounded-md" />
-            <Skeleton className="h-4 w-20" />
+function AppLoading() {
+  return (
+    <div className="min-h-screen bg-background flex flex-col">
+      <header className="border-b bg-card px-6 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-7 w-7 rounded-md" />
+          <Skeleton className="h-4 w-20" />
+        </div>
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-7 w-32 rounded-md" />
+          <Skeleton className="h-7 w-16 rounded-md" />
+        </div>
+      </header>
+      <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <Skeleton className="h-6 w-36" />
+            <Skeleton className="h-3.5 w-64" />
           </div>
-          <div className="flex items-center gap-3">
-            <Skeleton className="h-7 w-32 rounded-md" />
-            <Skeleton className="h-7 w-16 rounded-md" />
+          <div className="flex gap-2">
+            <Skeleton className="h-8 w-20 rounded-md" />
+            <Skeleton className="h-8 w-24 rounded-md" />
           </div>
-        </header>
-        <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8 space-y-6">
-          <div className="flex items-center justify-between">
-            <div className="space-y-2">
-              <Skeleton className="h-6 w-36" />
-              <Skeleton className="h-3.5 w-64" />
-            </div>
-            <div className="flex gap-2">
-              <Skeleton className="h-8 w-20 rounded-md" />
-              <Skeleton className="h-8 w-24 rounded-md" />
-            </div>
-          </div>
-          <div className="space-y-3">
-            <Skeleton className="h-16 w-full rounded-lg" />
-            <Skeleton className="h-16 w-full rounded-lg" />
-            <Skeleton className="h-16 w-full rounded-lg" />
-          </div>
-        </main>
-      </div>
-    )
-  }
+        </div>
+        <div className="space-y-3">
+          <Skeleton className="h-16 w-full rounded-lg" />
+          <Skeleton className="h-16 w-full rounded-lg" />
+          <Skeleton className="h-16 w-full rounded-lg" />
+        </div>
+      </main>
+    </div>
+  )
+}
 
-  if (!user) {
-    if (authView === "login") {
-      return (
-        <LoginPage
-          onLogin={() => auth.me().then(setUser)}
-          onBack={() => setAuthView("landing")}
-        />
-      )
-    }
-    return <LandingPage onGetStarted={() => setAuthView("login")} />
-  }
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { data: user, isLoading } = useCurrentUser()
 
-  if (showLandingForUser) {
-    return (
-      <LandingPage
-        onGetStarted={() => setShowLandingForUser(false)}
-        isLoggedIn={true}
-      />
-    )
-  }
+  if (isLoading) return <AppLoading />
+  if (!user) return <Navigate to="/login" replace />
 
-  if (selectedPipeline) {
-    return (
-      <ErrorBoundary key={selectedPipeline}>
-        <PipelineEditorPage pipelineId={selectedPipeline} onBack={() => setSelectedPipeline(null)} onLogout={handleLogout} />
-      </ErrorBoundary>
-    )
-  }
+  return <>{children}</>
+}
+
+function LandingRoute() {
+  const { data: user } = useCurrentUser()
+  const navigate = useNavigate()
 
   return (
+    <LandingPage
+      onGetStarted={() => navigate(user ? "/pipelines" : "/login")}
+      isLoggedIn={Boolean(user)}
+    />
+  )
+}
+
+function LoginRoute() {
+  const { data: user } = useCurrentUser()
+
+  if (user) return <Navigate to="/pipelines" replace />
+  return <LoginPage />
+}
+
+export default function App() {
+  return (
     <ErrorBoundary>
-      <DashboardPage
-        user={user}
-        onSelectPipeline={setSelectedPipeline}
-        onLogout={handleLogout}
-        onViewLanding={() => setShowLandingForUser(true)}
-      />
+      <Routes>
+        <Route path="/" element={<LandingRoute />} />
+        <Route path="/login" element={<LoginRoute />} />
+        <Route
+          path="/pipelines"
+          element={(
+            <RequireAuth>
+              <DashboardPage />
+            </RequireAuth>
+          )}
+        />
+        <Route
+          path="/pipelines/:pipelineId"
+          element={(
+            <RequireAuth>
+              <PipelineEditorPage />
+            </RequireAuth>
+          )}
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </ErrorBoundary>
   )
 }
