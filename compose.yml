@@ -10,9 +10,10 @@ services:
       POSTGRES_PASSWORD: root
       POSTGRES_DB: reflow
     volumes:
-      - reflow-db:/var/lib/postgresql/data
+      # Postgres 18 stores PGDATA under /var/lib/postgresql/18/docker; mount the parent.
+      - reflow-db:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d reflow"]
       interval: 5s
       timeout: 5s
       retries: 10
