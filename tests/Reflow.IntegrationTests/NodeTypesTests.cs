@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Xunit;
@@ -20,5 +21,20 @@ public class NodeTypesTests
         var body = (await res.Content.ReadFromJsonAsync<JsonDocument>())!;
         Assert.Contains(body.RootElement.EnumerateArray(),
             el => el.GetProperty("type").GetString() == "csv.read");
+    }
+
+    [Fact]
+    public async Task ListNodeTypes_Returns304_WhenETagMatches()
+    {
+        var client = _factory.CreateClient();
+        var first = await client.GetAsync("/api/node-types");
+        first.EnsureSuccessStatusCode();
+        Assert.NotNull(first.Headers.ETag);
+
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/node-types");
+        request.Headers.IfNoneMatch.Add(first.Headers.ETag!);
+        var second = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NotModified, second.StatusCode);
     }
 }
