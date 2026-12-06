@@ -1,5 +1,5 @@
 import * as signalR from "@microsoft/signalr"
-import { getAuthToken, type RunSnapshot, runs } from "./client"
+import { type RunSnapshot, runs } from "./client"
 
 const BACKEND_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || ''
 
@@ -15,7 +15,9 @@ function getHubConnection(): signalR.HubConnection {
   if (!activeConnection) {
     activeConnection = new signalR.HubConnectionBuilder()
       .withUrl(`${BACKEND_URL}/hubs/runs`, {
-        accessTokenFactory: () => getAuthToken() ?? "",
+        // The HttpOnly session cookie authenticates the handshake; this also
+        // makes it work when the frontend and API are on different origins.
+        withCredentials: true,
         transport: signalR.HttpTransportType.WebSockets | signalR.HttpTransportType.LongPolling,
       })
       .withAutomaticReconnect([0, 500, 1000, 2000, 5000])

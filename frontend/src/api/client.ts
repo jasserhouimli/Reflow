@@ -1,24 +1,16 @@
 const BACKEND_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
 const API_BASE = `${BACKEND_URL}/api/v1`;
 
-function getCookie(name: string): string | null {
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : null;
-}
-
-export function getAuthToken(): string | null {
-  return localStorage.getItem('reflow_token') || getCookie('Reflow.Token');
+// Tokens used to be persisted in localStorage; the HttpOnly session cookie is
+// now the single source of truth. Drop any copy left behind by older sessions.
+export function clearLegacyAuthStorage() {
+  localStorage.removeItem('reflow_token');
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getAuthToken();
   const headers: Record<string, string> = {
     ...options.headers as Record<string, string>,
   };
-
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
 
   if (!(options.body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -42,32 +34,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const auth = {
   register: (data: { email: string; password: string; displayName: string }) =>
     request<{ id: string }>('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
-  login: async (data: { email: string; password: string }) => {
-    const res = await request<{ accessToken?: string }>('/auth/login', {
+  login: (data: { email: string; password: string }) =>
+    request<{ accessToken?: string }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(data),
-    });
-    if (res?.accessToken) {
-      localStorage.setItem('reflow_token', res.accessToken);
-    }
-    return res;
-  },
-  googleLogin: async (data: { idToken?: string; accessToken?: string }) => {
-    const res = await request<{ accessToken?: string }>('/auth/google', {
+    }),
+  googleLogin: (data: { idToken?: string; accessToken?: string }) =>
+    request<{ accessToken?: string }>('/auth/google', {
       method: 'POST',
       body: JSON.stringify(data),
-    });
-    if (res?.accessToken) {
-      localStorage.setItem('reflow_token', res.accessToken);
-    }
-    return res;
-  },
+    }),
   me: () => request<{ id: string; email: string; displayName: string; createdAt: string }>('/auth/me'),
   logout: async () => {
     try {
       await request<void>('/auth/logout', { method: 'POST' });
     } finally {
-      localStorage.removeItem('reflow_token');
+      clearLegacyAuthStorage();
     }
   },
 };
@@ -79,6 +61,7 @@ export interface Pipeline {
   currentVersion: number;
   updatedAt: string;
 }
+
 
 export interface PipelineNode {
   nodeId: string;
@@ -290,11 +273,8 @@ export const RUN_STATUSES = ['Queued', 'Running', 'Completed', 'Failed', 'Cancel
 export const TASK_STATUSES = ['Pending', 'Ready', 'Running', 'Completed', 'Failed', 'RetryScheduled', 'Cancelled', 'Skipped'];
 export const PIPELINE_STATUSES = ['Draft', 'Published', 'Archived'];
 
-export const artifactUrl = (runId: string, nodeId: string) => {
-  const token = getAuthToken();
-  const base = `${API_BASE}/runs/${runId}/artifacts/${encodeURIComponent(nodeId)}`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
-};
+export const artifactUrl = (runId: string, nodeId: string) =>
+  `${API_BASE}/runs/${runId}/artifacts/${encodeURIComponent(nodeId)}`;
 
 export async function getArtifactStatus(
   runId: string,
@@ -304,10 +284,7 @@ export async function getArtifactStatus(
 }
 
 export async function downloadArtifact(runId: string, nodeId: string, fallbackFileName?: string): Promise<void> {
-  const token = getAuthToken();
-  const res = await fetch(artifactUrl(runId, nodeId), {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const res = await fetch(artifactUrl(runId, nodeId), { credentials: 'include' });
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
