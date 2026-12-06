@@ -15,12 +15,12 @@ public static class LogoutEndpoint
             LogoutHandler handler,
             CancellationToken ct) =>
         {
+            // The refresh cookie is path-scoped to /api/v1/auth/refresh, so it is
+            // usually absent here. Revoke it when present, but always clear both
+            // cookies below: a leftover access cookie keeps the session alive.
             http.Request.Cookies.TryGetValue("Reflow.RefreshToken", out var refreshToken);
-
-            if (string.IsNullOrEmpty(refreshToken))
-                return Results.Ok(new { message = "Logged out successfully" });
-
-            var result = await handler.Handle(new LogoutRequest(refreshToken), http, ct);
+            if (!string.IsNullOrEmpty(refreshToken))
+                await handler.Handle(new LogoutRequest(refreshToken), ct);
 
             var isDev = http.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment();
             var sameSiteMode = isDev ? SameSiteMode.Lax : SameSiteMode.None;
@@ -29,7 +29,8 @@ public static class LogoutEndpoint
             {
                 HttpOnly = true,
                 Secure = true,
-                SameSite = sameSiteMode
+                SameSite = sameSiteMode,
+                Path = "/"
             });
             http.Response.Cookies.Delete("Reflow.RefreshToken", new CookieOptions
             {

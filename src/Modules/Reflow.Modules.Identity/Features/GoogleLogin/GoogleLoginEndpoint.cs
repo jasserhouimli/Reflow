@@ -37,7 +37,8 @@ public static class GoogleLoginEndpoint
                 HttpOnly = true,
                 Secure = true,
                 SameSite = sameSiteMode,
-                Expires = DateTimeOffset.UtcNow.AddHours(1)
+                Expires = DateTimeOffset.UtcNow.AddHours(1),
+                Path = "/"
             };
 
             var refreshCookieOptions = new CookieOptions

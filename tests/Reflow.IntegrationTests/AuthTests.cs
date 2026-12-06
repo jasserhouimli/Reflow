@@ -82,6 +82,40 @@ public class AuthTests
     }
 
     [Fact]
+    public async Task Logout_ClearsSessionCookies()
+    {
+        // The auth cookies are Secure, and CookieContainer only sends those over
+        // https (browsers treat localhost as secure; .NET does not).
+        var client = _factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+        });
+        var email = $"logout{Guid.NewGuid():N}@test.com";
+
+        await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email,
+            password = "Test1234",
+            displayName = "Logout"
+        });
+        await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email,
+            password = "Test1234"
+        });
+
+        // No Authorization header: this proves the cookie session is cleared.
+        var before = await client.GetAsync("/api/v1/auth/me");
+        before.EnsureSuccessStatusCode();
+
+        var logout = await client.PostAsync("/api/v1/auth/logout", null);
+        logout.EnsureSuccessStatusCode();
+
+        var after = await client.GetAsync("/api/v1/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, after.StatusCode);
+    }
+
+    [Fact]
     public async Task GoogleLogin_WithValidToken_ReturnsTokensAndCreatesUser()
     {
         var client = _factory.CreateClient();
