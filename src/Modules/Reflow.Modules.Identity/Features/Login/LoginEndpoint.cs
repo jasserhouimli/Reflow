@@ -1,8 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+using Reflow.Modules.Identity.Services;
 
 namespace Reflow.Modules.Identity.Features.Login;
 
@@ -21,29 +20,7 @@ public static class LoginEndpoint
             if (!result.IsSuccess)
                 return Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
 
-            var isDev = http.RequestServices.GetRequiredService<IHostEnvironment>().IsDevelopment();
-            var sameSiteMode = isDev ? SameSiteMode.Lax : SameSiteMode.None;
-
-            var accessCookieOptions = new CookieOptions
-            {
-                HttpOnly = true,
-                Secure = true,
-                SameSite = sameSiteMode,
-                Expires = DateTimeOffset.UtcNow.AddHours(1),
-                Path = "/"
-            };
-
-            var refreshCookieOptions = new CookieOptions
-            {
-                HttpOnly = true,
-                Secure = true,
-                SameSite = sameSiteMode,
-                Expires = DateTimeOffset.UtcNow.AddDays(7),
-                Path = "/api/v1/auth/refresh"
-            };
-
-            http.Response.Cookies.Append("Reflow.Token", result.Value!.AccessToken, accessCookieOptions);
-            http.Response.Cookies.Append("Reflow.RefreshToken", result.Value.RefreshToken, refreshCookieOptions);
+            AuthCookies.AppendTokens(http, result.Value!.AccessToken, result.Value.RefreshToken);
 
             return Results.Ok(result.Value);
         })

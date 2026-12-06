@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Reflow.Modules.Identity.Persistence;
 using Xunit;
 
 namespace Reflow.IntegrationTests;
@@ -113,6 +116,52 @@ public class AuthTests
 
         var after = await client.GetAsync("/api/v1/auth/me");
         Assert.Equal(HttpStatusCode.Unauthorized, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task Refresh_WithRevokedToken_ClearsSessionCookies()
+    {
+        var client = _factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+        });
+        var email = $"refresh{Guid.NewGuid():N}@test.com";
+
+        await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email,
+            password = "Test1234",
+            displayName = "Refresh"
+        });
+        await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email,
+            password = "Test1234"
+        });
+
+        // The access cookie alone keeps the session alive right now.
+        (await client.GetAsync("/api/v1/auth/me")).EnsureSuccessStatusCode();
+
+        // Revoke the refresh token server-side while the browser cookies stay.
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+            var userId = Guid.Parse((await db.Users.SingleAsync(u => u.Email == email)).Id);
+            var tokens = await db.RefreshTokens
+                .Where(t => t.UserId == userId && t.RevokedAt == null)
+                .ToListAsync();
+            Assert.NotEmpty(tokens);
+            foreach (var token in tokens)
+                token.RevokedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+        }
+
+        var refresh = await client.PostAsync("/api/v1/auth/refresh", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, refresh.StatusCode);
+
+        // Both cookies were expired, so even the still-valid access JWT is gone.
+        var me = await client.GetAsync("/api/v1/auth/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, me.StatusCode);
     }
 
     [Fact]
